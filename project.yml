@@ -4,6 +4,7 @@ options:
   deploymentTarget:
     iOS: "17.0"
     watchOS: "10.0"
+    macOS: "14.0"
 
 settings:
   base:
@@ -16,14 +17,20 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: Shared
       - path: SleepCycleApp
     info:
       path: SleepCycleApp/Info.plist
       properties:
         CFBundleDisplayName: SleepCycle
         UILaunchScreen: {}
-        NSHealthShareUsageDescription: "SleepCycle lit votre fréquence cardiaque pour détecter votre endormissement."
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIBackgroundModes:
+          - processing
+        NSHealthShareUsageDescription: "SleepCycle lit votre fréquence cardiaque et vos données de sommeil pour détecter votre endormissement."
         NSHealthUpdateUsageDescription: "SleepCycle enregistre vos sessions de sommeil et siestes."
+        NSMotionUsageDescription: "SleepCycle utilise les capteurs de mouvement pour détecter l'immobilité lors de l'endormissement."
     entitlements:
       path: SleepCycleApp/SleepCycle.entitlements
       properties:
@@ -31,6 +38,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.eren.sleepcycle
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - target: SleepCycleWatch
         embed: true
@@ -39,6 +47,7 @@ targets:
     type: application
     platform: watchOS
     sources:
+      - path: Shared
       - path: SleepCycleWatchApp
     info:
       path: SleepCycleWatchApp/Info.plist
@@ -61,3 +70,44 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.eren.sleepcycle.watchkitapp
         SKIP_INSTALL: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  SleepCycleCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Shared
+      - path: Tests/SleepCycleCoreTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.eren.sleepcycle.coretests
+
+schemes:
+  SleepCycle:
+    build:
+      targets:
+        SleepCycle: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  SleepCycleWatch:
+    build:
+      targets:
+        SleepCycleWatch: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+
+  SleepCycleCoreTests:
+    build:
+      targets:
+        SleepCycleCoreTests: all
+    test:
+      config: Debug
+      targets:
+        - SleepCycleCoreTests

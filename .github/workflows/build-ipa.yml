@@ -3,6 +3,8 @@ name: Build SleepCycle IPA (iOS + watchOS)
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'dist/**'
   workflow_dispatch:
 
 jobs:
@@ -18,6 +20,14 @@ jobs:
 
       - name: Generate Xcode project
         run: xcodegen generate
+
+      - name: Run SleepCycleCore unit tests
+        run: |
+          xcodebuild test \
+            -project SleepCycle.xcodeproj \
+            -scheme SleepCycleCoreTests \
+            -destination "platform=macOS" \
+            CODE_SIGNING_ALLOWED=NO
 
       - name: Archive iOS + watchOS app (unsigned for WatchBridge)
         run: |
@@ -35,6 +45,7 @@ jobs:
         run: |
           mkdir -p "$PWD/build/Payload"
           cp -R "$PWD/build/SleepCycle.xcarchive/Products/Applications/SleepCycle.app" "$PWD/build/Payload/"
+          test -d "$PWD/build/Payload/SleepCycle.app/Watch/SleepCycleWatch.app"
           ls -la "$PWD/build/Payload/SleepCycle.app/Watch"
           cd "$PWD/build"
           zip -r "SleepCycle-unsigned.ipa" Payload

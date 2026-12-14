@@ -1,87 +1,183 @@
 import Foundation
+import UserNotifications
 import WatchKit
 
+@MainActor
 final class AlarmManager: NSObject, ObservableObject, WKExtendedRuntimeSessionDelegate {
-    @Published var isAlarmActive = false
+    @Published private(set) var isAlarmActive = false
+    @Published private(set) var scheduledAlarmDate: Date?
+
+    var onScheduledAlarmFired: (() -> Void)?
 
     private var extendedSession: WKExtendedRuntimeSession?
-    private var fallbackTimer: Timer?
+    private var hapticTimer: Timer?
+    private let alarmNotificationIdentifier = "sleepcycle.watch.alarm"
+
+    func requestNotificationAuthorizationIfNeeded() {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .notDetermined else { return }
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        }
+    }
 
     func scheduleSmartAlarm(at date: Date) {
         cancelScheduledAlarm()
+        requestNotificationAuthorizationIfNeeded()
+
+        let now = Date()
+        let clampedDate = max(now.addingTimeInterval(2), date)
+        scheduledAlarmDate = clampedDate
+
         let session = WKExtendedRuntimeSession()
         session.delegate = self
-        session.start(at: date)
-        self.extendedSession = session
+        session.start(at: clampedDate)
+        extendedSession = session
+
+        scheduleBackupNotification(at: clampedDate)
     }
 
     func triggerImmediateAlarm() {
-        DispatchQueue.main.async {
-            self.isAlarmActive = true
+        isAlarmActive = true
+        scheduledAlarmDate = nil
+        removeBackupNotifications()
+
+        if let session = extendedSession {
+            if session.state == .running {
+                startExtendedHaptics(on: session)
+            } else {
+                session.invalidate()
+                startImmediateExtendedSession()
+            }
+        } else {
+            startImmediateExtendedSession()
         }
 
-        // Si une session étendue est déjà active, on appelle notifyUser dessus
-        if let session = extendedSession, session.state == .running {
-            session.notifyUser(hapticType: .notification) { outType in
-                outType.pointee = .notification
-                return 1.5
+        startRepeatingDeviceHaptics()
+    }
+
+    func snooze(minutes: Int = 5, at now: Date = Date()) {
+        let clampedMinutes = max(1, minutes)
+        stopAlarm()
+        let nextDate = now.addingTimeInterval(TimeInterval(clampedMinutes * 60))
+        scheduleSmartAlarm(at: nextDate)
+    }
+
+    func stopAlarm() {
+        isAlarmActive = false
+        scheduledAlarmDate = nil
+        hapticTimer?.invalidate()
+        hapticTimer = nil
+
+        if let session = extendedSession, session.state != .invalid {
+            session.invalidate()
+        }
+        extendedSession = nil
+        removeBackupNotifications()
+    }
+
+    func cancelScheduledAlarm() {
+        scheduledAlarmDate = nil
+        hapticTimer?.invalidate()
+        hapticTimer = nil
+
+        if let session = extendedSession, session.state != .invalid {
+            session.invalidate()
+        }
+        extendedSession = nil
+        removeBackupNotifications()
+    }
+
+    // MARK: - Private Helpers
+
+    private func startImmediateExtendedSession() {
+        let session = WKExtendedRuntimeSession()
+        session.delegate = self
+        session.start()
+        extendedSession = session
+    }
+
+    private func startExtendedHaptics(on session: WKExtendedRuntimeSession) {
+        guard session.state == .running else { return }
+        session.notifyUser(hapticType: .notification) { outType in
+            outType.pointee = .notification
+            return 1.5
+        }
+    }
+
+    private func startRepeatingDeviceHaptics() {
+        hapticTimer?.invalidate()
+        WKInterfaceDevice.current().play(.notification)
+
+        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isAlarmActive else { return }
+                WKInterfaceDevice.current().play(.notification)
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        hapticTimer = timer
+    }
 
-        // Fallback haptique direct tant que la session workout garde l'app active
-        fallbackTimer?.invalidate()
-        WKInterfaceDevice.current().play(.notification)
-        fallbackTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
+    private func scheduleBackupNotification(at fireDate: Date) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [alarmNotificationIdentifier])
+
+        let content = UNMutableNotificationContent()
+        content.title = "SleepCycle — Réveil"
+        content.body = "Votre phase de réveil optimal est atteinte."
+        content.sound = .default
+        if #available(watchOS 8.0, *) {
+            content.interruptionLevel = .timeSensitive
+        }
+
+        let interval = max(2.0, fireDate.timeIntervalSinceNow)
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+        let request = UNNotificationRequest(
+            identifier: alarmNotificationIdentifier,
+            content: content,
+            trigger: trigger
+        )
+        center.add(request) { _ in }
+    }
+
+    private func removeBackupNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [alarmNotificationIdentifier])
+        center.removeDeliveredNotifications(withIdentifiers: [alarmNotificationIdentifier])
+    }
+
+    // MARK: - WKExtendedRuntimeSessionDelegate
+
+    nonisolated func extendedRuntimeSessionDidStart(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isAlarmActive = true
+            self.scheduledAlarmDate = nil
+            self.removeBackupNotifications()
+            self.onScheduledAlarmFired?()
+            self.startExtendedHaptics(on: extendedRuntimeSession)
+            self.startRepeatingDeviceHaptics()
+        }
+    }
+
+    nonisolated func extendedRuntimeSessionWillExpire(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
+        Task { @MainActor [weak self] in
             guard let self, self.isAlarmActive else { return }
             WKInterfaceDevice.current().play(.notification)
         }
     }
 
-    func stopAlarm() {
-        DispatchQueue.main.async {
-            self.isAlarmActive = false
-        }
-        fallbackTimer?.invalidate()
-        fallbackTimer = nil
-        extendedSession?.invalidate()
-        extendedSession = nil
-    }
-
-    func cancelScheduledAlarm() {
-        fallbackTimer?.invalidate()
-        fallbackTimer = nil
-        if let session = extendedSession, session.state != .invalid {
-            session.invalidate()
-        }
-        extendedSession = nil
-    }
-
-    // MARK: - WKExtendedRuntimeSessionDelegate
-
-    func extendedRuntimeSessionDidStart(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
-        // Lorsque la session planifiée démarre à l'heure cible, on déclenche l'alarme haptique
-        if isAlarmActive {
-            extendedRuntimeSession.notifyUser(hapticType: .notification) { outType in
-                outType.pointee = .notification
-                return 1.5
-            }
-        }
-    }
-
-    func extendedRuntimeSessionWillExpire(_ extendedRuntimeSession: WKExtendedRuntimeSession) {
-        // Relance haptique si toujours en alarme
-        if isAlarmActive {
-            WKInterfaceDevice.current().play(.notification)
-        }
-    }
-
-    func extendedRuntimeSession(
+    nonisolated func extendedRuntimeSession(
         _ extendedRuntimeSession: WKExtendedRuntimeSession,
         didInvalidateWith reason: WKExtendedRuntimeSessionInvalidationReason,
         error: Error?
     ) {
-        if extendedSession === extendedRuntimeSession {
-            extendedSession = nil
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.extendedSession === extendedRuntimeSession {
+                self.extendedSession = nil
+            }
         }
     }
 }

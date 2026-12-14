@@ -560,7 +560,8 @@ final class SleepDetector: NSObject, ObservableObject {
         to endDate: Date
     ) -> [SampleInput] {
         var recorded: [CMRecordedAccelerometerData] = []
-        for item in NSFastEnumerationIterator(dataList) {
+        var iterator = NSFastEnumerationIterator(dataList)
+        while let item = iterator.next() {
             if let sample = item as? CMRecordedAccelerometerData,
                sample.startDate > startDate,
                sample.startDate <= endDate {

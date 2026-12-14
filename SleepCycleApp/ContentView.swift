@@ -2,7 +2,7 @@ import SwiftUI
 import HealthKit
 
 struct ContentView: View {
-    @State private var healthStatus = "Non vérifié"
+    @State private var healthStatus = "Vérification…"
     private let healthStore = HKHealthStore()
 
     var body: some View {
@@ -10,58 +10,59 @@ struct ContentView: View {
             List {
                 Section("Application Apple Watch") {
                     Label("Ouvrez SleepCycle sur votre Apple Watch", systemImage: "applewatch")
-                    Text("Cette app compagnon iPhone sert de conteneur pour installer et autoriser les données Santé sur votre Apple Watch Series 11.")
+                    Text("Sur votre montre, appuyez sur « Activer Mode Repos » : la détection automatique repère votre endormissement toute seule et lance le minuteur.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
 
-                Section("Autorisations Santé") {
+                Section("Capteurs & Santé") {
                     HStack {
-                        Text("HealthKit")
+                        Text("HealthKit (Pouls)")
                         Spacer()
                         Text(healthStatus)
                             .foregroundStyle(.secondary)
                     }
-                    Button("Autoriser HealthKit") {
+                    Button("Tester l'autorisation HealthKit") {
                         requestHealthKit()
                     }
+                    Text("Si l'app a été installée avec un Apple ID gratuit via sideload, Apple bloque l'entitlement HealthKit : l'app fonctionne alors automatiquement grâce aux capteurs de mouvement (CoreMotion) de votre Apple Watch.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
-                Section("Modes disponibles sur la Watch") {
-                    VStack(alignment: .leading, spacing: 6) {
+                Section("Modes sur la Watch") {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("Mode Nuit (Cycles)")
                             .font(.headline)
-                        Text("Choisissez la durée d'un cycle (ex: 90 min), le nombre de cycles et la fenêtre de réveil intelligent.")
+                        Text("Choisissez la durée d'un cycle, le nombre de cycles et la fenêtre de réveil en phase légère.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Mode Sieste (Auto-détection)")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Mode Sieste")
                             .font(.headline)
-                        Text("Le minuteur ne démarre qu'au moment où la montre détecte votre endormissement (immobilité + baisse du rythme cardiaque).")
+                        Text("Le minuteur démarre pile au moment où la montre détecte votre endormissement.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
             }
             .navigationTitle("SleepCycle")
+            .onAppear {
+                requestHealthKit()
+            }
         }
     }
 
     private func requestHealthKit() {
-        guard HKHealthStore.isHealthDataAvailable() else {
-            healthStatus = "Indisponible"
+        guard HKHealthStore.isHealthDataAvailable(),
+              let hrType = HKObjectType.quantityType(forIdentifier: .heartRate) else {
+            healthStatus = "Mode Mouvement actif"
             return
         }
-        let typesToRead: Set<HKObjectType> = [
-            HKObjectType.quantityType(forIdentifier: .heartRate)!
-        ]
-        let typesToShare: Set<HKSampleType> = [
-            HKObjectType.workoutType()
-        ]
-        healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { success, _ in
+        healthStore.requestAuthorization(toShare: [HKObjectType.workoutType()], read: [hrType]) { success, _ in
             DispatchQueue.main.async {
-                healthStatus = success ? "Autorisé" : "Refusé"
+                healthStatus = success ? "Actif" : "Mode Mouvement (sideload)"
             }
         }
     }

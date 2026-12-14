@@ -15,12 +15,25 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    Picker("Mode", selection: $selectedMode) {
+                    HStack(spacing: 6) {
                         ForEach(SleepMode.allCases) { mode in
-                            Text(mode == .nightCycle ? "Nuit" : "Sieste").tag(mode)
+                            Button {
+                                selectedMode = mode
+                            } label: {
+                                Text(mode == .nightCycle ? "Nuit" : "Sieste")
+                                    .font(.caption.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        selectedMode == mode
+                                            ? (mode == .nightCycle ? Color.indigo : Color.teal)
+                                            : Color.gray.opacity(0.25),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .pickerStyle(.segmented)
 
                     if selectedMode == .nightCycle {
                         nightSettingsCard

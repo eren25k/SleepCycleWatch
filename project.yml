@@ -1,0 +1,63 @@
+name: SleepCycle
+options:
+  bundleIdPrefix: com.eren
+  deploymentTarget:
+    iOS: "17.0"
+    watchOS: "10.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  SleepCycle:
+    type: application
+    platform: iOS
+    sources:
+      - path: SleepCycleApp
+    info:
+      path: SleepCycleApp/Info.plist
+      properties:
+        CFBundleDisplayName: SleepCycle
+        UILaunchScreen: {}
+        NSHealthShareUsageDescription: "SleepCycle lit votre fréquence cardiaque pour détecter votre endormissement."
+        NSHealthUpdateUsageDescription: "SleepCycle enregistre vos sessions de sommeil et siestes."
+    entitlements:
+      path: SleepCycleApp/SleepCycle.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.eren.sleepcycle
+    dependencies:
+      - target: SleepCycleWatch
+        embed: true
+
+  SleepCycleWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: SleepCycleWatchApp
+    info:
+      path: SleepCycleWatchApp/Info.plist
+      properties:
+        CFBundleDisplayName: SleepCycle
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.eren.sleepcycle
+        UIBackgroundModes:
+          - workout-processing
+        WKBackgroundModes:
+          - alarm
+        NSHealthShareUsageDescription: "SleepCycle mesure votre fréquence cardiaque en continu pour détecter l'endormissement et la phase de sommeil léger."
+        NSHealthUpdateUsageDescription: "SleepCycle enregistre une session de suivi de sommeil pour rester actif écran éteint."
+        NSMotionUsageDescription: "SleepCycle utilise l'accéléromètre pour détecter l'immobilité lors de l'endormissement et les micro-mouvements de réveil."
+    entitlements:
+      path: SleepCycleWatchApp/SleepCycleWatch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.eren.sleepcycle.watchkitapp
+        SKIP_INSTALL: YES

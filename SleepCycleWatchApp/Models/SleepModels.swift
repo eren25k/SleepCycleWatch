@@ -1,18 +1,17 @@
 import Foundation
 
 enum SleepMode: String, CaseIterable, Identifiable {
-    case nightCycle = "Nuit (Cycles)"
+    case nightCycle = "Nuit"
     case nap = "Sieste"
 
     var id: String { rawValue }
 }
 
 enum SleepPhaseState: String {
-    case idle = "Prêt"
-    case calibrating = "Calibration (30s)…"
-    case waitingForSleep = "En attente d'endormissement…"
+    case idle = "Repos désactivé"
+    case waitingForSleep = "Veille active…"
     case sleeping = "Endormi"
-    case wakeWindow = "Fenêtre de réveil"
+    case wakeWindow = "Réveil léger"
     case alarming = "Réveil !"
 }
 
@@ -26,6 +25,4 @@ struct SleepConfig {
 
     /// Durée de sieste souhaitée en minutes (ex: 20 min)
     var napDurationMinutes: Int = 20
-    /// Démarrer le minuteur de sieste uniquement à l'endormissement détecté
-    var napWaitForSleepOnset: Bool = true
 }

@@ -8,10 +8,12 @@ final class SleepDetector: NSObject, ObservableObject {
     @Published var currentBPM: Double = 0
     @Published var baselineBPM: Double = 0
     @Published var movementLevel: Double = 0
+    @Published var sleepProgress: Double = 0 // 0.0 -> 1.0 vers l'endormissement
     @Published var sleepOnsetDate: Date?
     @Published var targetWakeDate: Date?
     @Published var wakeWindowStartDate: Date?
     @Published var remainingSeconds: Int = 0
+    @Published var healthKitActive: Bool = false
     @Published var statusDetail: String = ""
 
     private let healthStore = HKHealthStore()
@@ -23,34 +25,16 @@ final class SleepDetector: NSObject, ObservableObject {
     private var sessionStartDate: Date?
     private var calibrationSamples: [Double] = []
     private var stillnessSeconds: Int = 0
+    private var stillnessStartDate: Date?
     private var lastAccelMagnitude: Double = 1.0
 
     private var currentMode: SleepMode = .nightCycle
     private var currentConfig = SleepConfig()
     private weak var alarmManager: AlarmManager?
 
-    // Seuils de détection (ajustés pour poignet immobile + baisse cardiaque)
-    private let calibrationDuration: TimeInterval = 30
-    private let stillnessThreshold: Double = 0.035
-    private let requiredStillnessForSleepSeconds: Int = 180 // 3 minutes d'immobilité continue + baisse FC
-
-    func requestPermissions(completion: @escaping (Bool) -> Void) {
-        guard HKHealthStore.isHealthDataAvailable() else {
-            completion(false)
-            return
-        }
-        let readTypes: Set<HKObjectType> = [
-            HKObjectType.quantityType(forIdentifier: .heartRate)!
-        ]
-        let shareTypes: Set<HKSampleType> = [
-            HKObjectType.workoutType()
-        ]
-        healthStore.requestAuthorization(toShare: shareTypes, read: readTypes) { success, _ in
-            DispatchQueue.main.async {
-                completion(success)
-            }
-        }
-    }
+    // Seuils optimisés pour détecter l'endormissement réel et rétro-dater l'heure exacte
+    private let stillnessThreshold: Double = 0.032
+    private let requiredStillnessForSleepSeconds: Int = 150 // 2m30 d'immobilité continue (rétro-daté au début de l'immobilité)
 
     func startSession(mode: SleepMode, config: SleepConfig, alarmManager: AlarmManager) {
         stopSession()
@@ -59,38 +43,32 @@ final class SleepDetector: NSObject, ObservableObject {
         self.currentConfig = config
         self.alarmManager = alarmManager
 
-        self.sessionStartDate = Date()
+        let now = Date()
+        self.sessionStartDate = now
         self.calibrationSamples = []
         self.stillnessSeconds = 0
+        self.stillnessStartDate = nil
         self.sleepOnsetDate = nil
         self.targetWakeDate = nil
         self.wakeWindowStartDate = nil
         self.baselineBPM = 0
         self.remainingSeconds = 0
+        self.sleepProgress = 0
+        self.state = .waitingForSleep
+        self.statusDetail = "Détection automatique active…"
 
-        if mode == .nap && !config.napWaitForSleepOnset {
-            // Mode sieste avec démarrage immédiat sans attendre l'endormissement
-            let now = Date()
-            let wake = now.addingTimeInterval(TimeInterval(config.napDurationMinutes * 60))
-            self.sleepOnsetDate = now
-            self.targetWakeDate = wake
-            self.wakeWindowStartDate = wake
-            self.state = .sleeping
-            self.statusDetail = "Minuteur lancé immédiatement"
-            alarmManager.scheduleSmartAlarm(at: wake)
-        } else {
-            self.state = .calibrating
-            self.statusDetail = "Restez calme 30s pour calibrer votre pouls…"
-        }
+        // Alarme de secours maximale au cas où l'app serait suspendue sans HealthKit
+        let fallbackMinutes = mode == .nap
+            ? config.napDurationMinutes + 20
+            : (config.cycleDurationMinutes * config.numberOfCycles) + 20
+        alarmManager.scheduleSmartAlarm(at: now.addingTimeInterval(TimeInterval(fallbackMinutes * 60)))
 
-        startWorkoutKeepAlive()
+        // Démarre l'accéléromètre immédiatement (ne nécessite aucun entitlement payant)
         startAccelerometer()
         startEvaluationLoop()
-    }
 
-    func markAsleepNow() {
-        guard state == .calibrating || state == .waitingForSleep else { return }
-        confirmSleepOnset(at: Date())
+        // Tente d'activer HealthKit en bonus (pouls + maintien en arrière-plan) sans jamais bloquer si absent
+        tryStartHealthKitIfAvailable()
     }
 
     func stopSession() {
@@ -109,10 +87,32 @@ final class SleepDetector: NSObject, ObservableObject {
             self.state = .idle
             self.statusDetail = ""
             self.remainingSeconds = 0
+            self.sleepProgress = 0
         }
     }
 
-    // MARK: - Keep-Alive via HKWorkoutSession
+    // MARK: - HealthKit optionnel (ne bloque jamais l'app si absent en sideload)
+
+    private func tryStartHealthKitIfAvailable() {
+        guard HKHealthStore.isHealthDataAvailable(),
+              let hrType = HKObjectType.quantityType(forIdentifier: .heartRate) else {
+            DispatchQueue.main.async { self.healthKitActive = false }
+            return
+        }
+
+        let readTypes: Set<HKObjectType> = [hrType]
+        let shareTypes: Set<HKSampleType> = [HKObjectType.workoutType()]
+
+        healthStore.requestAuthorization(toShare: shareTypes, read: readTypes) { [weak self] success, _ in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                self.healthKitActive = success
+                if success {
+                    self.startWorkoutKeepAlive()
+                }
+            }
+        }
+    }
 
     private func startWorkoutKeepAlive() {
         let config = HKWorkoutConfiguration()
@@ -135,12 +135,12 @@ final class SleepDetector: NSObject, ObservableObject {
             builder.beginCollection(withStart: now) { _, _ in }
         } catch {
             DispatchQueue.main.async {
-                self.statusDetail = "Erreur capteur: \(error.localizedDescription)"
+                self.healthKitActive = false
             }
         }
     }
 
-    // MARK: - Accéléromètre
+    // MARK: - Accéléromètre (CoreMotion)
 
     private func startAccelerometer() {
         guard motionManager.isAccelerometerAvailable else { return }
@@ -154,7 +154,6 @@ final class SleepDetector: NSObject, ObservableObject {
             )
             let delta = abs(mag - self.lastAccelMagnitude)
             self.lastAccelMagnitude = mag
-            // Lissage exponentiel du niveau de mouvement
             self.movementLevel = (self.movementLevel * 0.7) + (delta * 0.3)
         }
     }
@@ -171,33 +170,36 @@ final class SleepDetector: NSObject, ObservableObject {
         let now = Date()
 
         switch state {
-        case .calibrating:
-            if currentBPM > 0 {
+        case .waitingForSleep:
+            // Calibration continue du pouls de base pendant les premières 30s si HealthKit est actif
+            if let start = sessionStartDate, now.timeIntervalSince(start) <= 30, currentBPM > 0 {
                 calibrationSamples.append(currentBPM)
-            }
-            if let start = sessionStartDate, now.timeIntervalSince(start) >= calibrationDuration {
-                if !calibrationSamples.isEmpty {
-                    baselineBPM = calibrationSamples.reduce(0, +) / Double(calibrationSamples.count)
-                }
-                state = .waitingForSleep
-                statusDetail = "Détection d'endormissement active…"
+                baselineBPM = calibrationSamples.reduce(0, +) / Double(calibrationSamples.count)
             }
 
-        case .waitingForSleep:
             let isStill = movementLevel < stillnessThreshold
-            let hrDropped = (baselineBPM <= 0) || (currentBPM <= 0) || (currentBPM <= baselineBPM * 0.94)
+            let hrDropped = !healthKitActive || baselineBPM <= 0 || currentBPM <= 0 || (currentBPM <= baselineBPM * 0.95)
 
             if isStill && hrDropped {
+                if stillnessStartDate == nil {
+                    stillnessStartDate = now
+                }
                 stillnessSeconds += 1
             } else if !isStill {
-                stillnessSeconds = max(0, stillnessSeconds - 5)
+                stillnessSeconds = max(0, stillnessSeconds - 6)
+                if stillnessSeconds == 0 {
+                    stillnessStartDate = nil
+                }
             }
 
-            let progress = Int((Double(stillnessSeconds) / Double(requiredStillnessForSleepSeconds)) * 100)
-            statusDetail = "Immobilité: \(min(progress, 100))%"
+            sleepProgress = min(1.0, Double(stillnessSeconds) / Double(requiredStillnessForSleepSeconds))
+            let pct = Int(sleepProgress * 100)
+            statusDetail = isStill ? "Endormissement détecté à \(pct)%" : "Mouvement détecté…"
 
             if stillnessSeconds >= requiredStillnessForSleepSeconds {
-                confirmSleepOnset(at: now)
+                // Rétro-date l'endormissement au moment exact où l'immobilité a commencé
+                let exactOnset = stillnessStartDate ?? now.addingTimeInterval(-TimeInterval(requiredStillnessForSleepSeconds))
+                confirmSleepOnset(at: exactOnset)
             }
 
         case .sleeping:
@@ -206,7 +208,7 @@ final class SleepDetector: NSObject, ObservableObject {
 
             if let windowStart = wakeWindowStartDate, now >= windowStart, currentMode == .nightCycle {
                 state = .wakeWindow
-                statusDetail = "Fenêtre de réveil léger ouverte"
+                statusDetail = "Fenêtre de réveil léger"
             } else if now >= wake {
                 triggerWakeUp()
             }
@@ -215,9 +217,8 @@ final class SleepDetector: NSObject, ObservableObject {
             guard let wake = targetWakeDate else { return }
             remainingSeconds = max(0, Int(wake.timeIntervalSince(now)))
 
-            // Réveil anticipé si micro-mouvement ou remontée cardiaque (= sommeil léger)
             let lightSleepMovement = movementLevel > 0.045
-            let lightSleepHR = (baselineBPM > 0 && currentBPM >= baselineBPM * 0.98)
+            let lightSleepHR = (healthKitActive && baselineBPM > 0 && currentBPM >= baselineBPM * 0.98)
 
             if lightSleepMovement || lightSleepHR || now >= wake {
                 triggerWakeUp()
@@ -230,34 +231,35 @@ final class SleepDetector: NSObject, ObservableObject {
 
     private func confirmSleepOnset(at onset: Date) {
         self.sleepOnsetDate = onset
+        let now = Date()
 
         if currentMode == .nap {
             let duration = TimeInterval(currentConfig.napDurationMinutes * 60)
-            let wake = onset.addingTimeInterval(duration)
+            let wake = max(now.addingTimeInterval(5), onset.addingTimeInterval(duration))
             self.targetWakeDate = wake
             self.wakeWindowStartDate = wake
-            self.remainingSeconds = Int(duration)
+            self.remainingSeconds = max(0, Int(wake.timeIntervalSince(now)))
             self.state = .sleeping
-            self.statusDetail = "Endormi • Minuteur sieste lancé"
+            self.statusDetail = "Sieste en cours (\(currentConfig.napDurationMinutes) min)"
             alarmManager?.scheduleSmartAlarm(at: wake)
         } else {
             let totalMinutes = currentConfig.cycleDurationMinutes * currentConfig.numberOfCycles
-            let wake = onset.addingTimeInterval(TimeInterval(totalMinutes * 60))
+            let wake = max(now.addingTimeInterval(5), onset.addingTimeInterval(TimeInterval(totalMinutes * 60)))
             let windowSec = TimeInterval(currentConfig.smartWakeWindowMinutes * 60)
-            let windowStart = max(onset, wake.addingTimeInterval(-windowSec))
+            let windowStart = max(now, wake.addingTimeInterval(-windowSec))
 
             self.targetWakeDate = wake
             self.wakeWindowStartDate = windowStart
-            self.remainingSeconds = Int(wake.timeIntervalSince(onset))
+            self.remainingSeconds = max(0, Int(wake.timeIntervalSince(now)))
             self.state = .sleeping
-            self.statusDetail = "\(currentConfig.numberOfCycles) cycles programmés"
+            self.statusDetail = "\(currentConfig.numberOfCycles) cycles • réveil optimal"
             alarmManager?.scheduleSmartAlarm(at: wake)
         }
     }
 
     private func triggerWakeUp() {
         state = .alarming
-        statusDetail = "Bon réveil !"
+        statusDetail = "Réveil en phase légère"
         remainingSeconds = 0
         alarmManager?.triggerImmediateAlarm()
     }
@@ -273,7 +275,11 @@ extension SleepDetector: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate 
         date: Date
     ) {}
 
-    func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {}
+    func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
+        DispatchQueue.main.async {
+            self.healthKitActive = false
+        }
+    }
 
     func workoutBuilderDidCollectEvent(_ workoutBuilder: HKLiveWorkoutBuilder) {}
 

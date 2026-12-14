@@ -178,4 +178,36 @@ final class SleepConnectivityContractTests: XCTestCase {
         deduplicator.reset()
         XCTAssertTrue(deduplicator.shouldProcess(.startSession(sessionId: stoppedId, issuedAt: t0, config: SleepConfig())))
     }
+
+    func testCommandDeduplicatorMarkHandledRejectsDuplicateAndOlderStartSessionCommands() {
+        var deduplicator = CommandDeduplicator()
+        let t0 = Date(timeIntervalSince1970: 1_773_000_000)
+        let handledId = UUID()
+        let olderNewId = UUID()
+        let newerNewId = UUID()
+        let config = SleepConfig()
+
+        deduplicator.markHandled(sessionId: handledId, issuedAt: t0)
+
+        // Duplicate sessionId (even with a newer issuedAt) must be rejected.
+        XCTAssertFalse(
+            deduplicator.shouldProcess(
+                .startSession(sessionId: handledId, issuedAt: t0.addingTimeInterval(15), config: config)
+            )
+        )
+
+        // Distinct sessionId with an older issuedAt must be rejected.
+        XCTAssertFalse(
+            deduplicator.shouldProcess(
+                .startSession(sessionId: olderNewId, issuedAt: t0.addingTimeInterval(-5), config: config)
+            )
+        )
+
+        // Distinct sessionId with a newer issuedAt is accepted.
+        XCTAssertTrue(
+            deduplicator.shouldProcess(
+                .startSession(sessionId: newerNewId, issuedAt: t0.addingTimeInterval(30), config: config)
+            )
+        )
+    }
 }

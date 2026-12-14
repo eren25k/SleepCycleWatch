@@ -23,6 +23,7 @@ final class SleepDetector: NSObject, ObservableObject {
     @Published var statusDetail: String = ""
 
     var onSnapshotChanged: ((WatchSessionSnapshot, Bool) -> Void)?
+    var onLocalSessionLifecycle: ((UUID, Date) -> Void)?
 
     private let engine = SleepOnsetEngine()
     private let healthStore = HKHealthStore()
@@ -41,6 +42,7 @@ final class SleepDetector: NSObject, ObservableObject {
     private var lastProcessedSensorDate: Date?
     private var lastScheduledAlarmDate: Date?
     private var lastSnapshotBroadcastDate: Date?
+    private var lastEndedSessionId: UUID?
 
     private static let configDefaultsKey = "sleepcycle.watch.config"
     private static let backgroundRefreshInterval: TimeInterval = 12 * 60
@@ -92,7 +94,9 @@ final class SleepDetector: NSObject, ObservableObject {
         Self.saveConfig(effectiveConfig)
 
         let now = Date()
-        sessionId = newSessionId ?? UUID()
+        let activeSessionId = newSessionId ?? UUID()
+        lastEndedSessionId = nil
+        sessionId = activeSessionId
         sessionIssuedAt = issuedAt
 
         lastAccelMagnitude = 1.0
@@ -121,6 +125,7 @@ final class SleepDetector: NSObject, ObservableObject {
         updateSensorCapabilityMode()
         requestHealthKitAndStartWorkoutIfAuthorized()
 
+        onLocalSessionLifecycle?(activeSessionId, issuedAt)
         emitSnapshot(urgent: true)
     }
 
@@ -206,7 +211,7 @@ final class SleepDetector: NSObject, ObservableObject {
 
     func makeSnapshot(now: Date = Date()) -> WatchSessionSnapshot {
         WatchSessionSnapshot(
-            sessionId: sessionId,
+            sessionId: state == .idle ? lastEndedSessionId : sessionId,
             issuedAt: sessionIssuedAt ?? now,
             phase: state,
             config: config,
@@ -239,6 +244,14 @@ final class SleepDetector: NSObject, ObservableObject {
 
         alarmManager?.stopAlarm()
         engine.stop()
+
+        let endedSessionId = sessionId
+        if notifyConnectivity, let endedSessionId {
+            lastEndedSessionId = endedSessionId
+            onLocalSessionLifecycle?(endedSessionId, Date())
+        } else if !notifyConnectivity {
+            lastEndedSessionId = nil
+        }
 
         state = .idle
         sessionId = nil
@@ -298,21 +311,9 @@ final class SleepDetector: NSObject, ObservableObject {
     private func handleScheduledAlarmFired() {
         guard state.isActive else { return }
 
-        if engine.state == .sleeping || engine.state == .wakeWindow {
-            let fireTimestamp = max(Date(), engine.targetWakeDate ?? Date())
-            engine.process(sample: SampleInput(
-                timestamp: fireTimestamp,
-                movementLevel: max(movementLevel, SleepOnsetEngine.lightSleepMovementThreshold + 0.01),
-                heartRateBPM: currentBPM > 0 ? currentBPM : nil
-            ))
-            syncFromEngine()
-        }
-
-        if state != .alarming {
-            state = .alarming
-            remainingSeconds = 0
-            statusDetail = "Réveil en phase légère"
-        }
+        let now = Date()
+        engine.forceAlarm(at: now)
+        syncFromEngine()
 
         emitSnapshot(urgent: true)
     }

@@ -18,7 +18,7 @@ final class PhoneSleepManager: ObservableObject {
                 return
             }
             persistConfig(validated)
-            if phase == .idle && connectivity.hasWatchAuthority {
+            if !isApplyingSnapshotConfig && phase == .idle && connectivity.hasWatchAuthority {
                 connectivity.send(.updateConfig(validated))
             }
         }
@@ -48,6 +48,7 @@ final class PhoneSleepManager: ObservableObject {
     private var alarmFeedbackTimer: Timer?
 
     private var lastStartIssuedAt: Date?
+    private var isApplyingSnapshotConfig: Bool = false
     private var scheduledNotificationDate: Date?
     private var focusObserver: NSObjectProtocol?
     private var cancellables: Set<AnyCancellable> = []
@@ -214,6 +215,7 @@ final class PhoneSleepManager: ObservableObject {
 
     private func handleWatchAuthorityChange() {
         let watchAuthority = connectivity.hasWatchAuthority
+        guard watchAuthority != isUsingWatchAuthority else { return }
         isUsingWatchAuthority = watchAuthority
 
         if watchAuthority {
@@ -222,8 +224,7 @@ final class PhoneSleepManager: ObservableObject {
                 stopLocalSensorsAndTimers()
                 engine.stop()
             }
-            if phase.isActive, let sessionId = activeSessionId {
-                let issuedAt = lastStartIssuedAt ?? Date()
+            if phase.isActive, let sessionId = activeSessionId, let issuedAt = lastStartIssuedAt {
                 connectivity.send(.startSession(sessionId: sessionId, issuedAt: issuedAt, config: config.validated()))
             }
         } else {
@@ -236,12 +237,14 @@ final class PhoneSleepManager: ObservableObject {
     }
 
     private func applyWatchSnapshot(_ snapshot: WatchSessionSnapshot) {
-        // Ignore stale pre-start idle snapshots that raced with a fresh iPhone start command.
-        if let startIssuedAt = lastStartIssuedAt,
-           phase.isActive,
-           snapshot.phase == .idle,
-           snapshot.updatedAt < startIssuedAt {
-            return
+        // Ignore stale or unassociated `.idle` snapshots while an iOS-started session is pending/active.
+        if phase.isActive, snapshot.phase == .idle, let startIssuedAt = lastStartIssuedAt {
+            if snapshot.updatedAt < startIssuedAt || snapshot.sessionId == nil {
+                return
+            }
+            if let activeId = activeSessionId, snapshot.sessionId != activeId {
+                return
+            }
         }
 
         isUsingWatchAuthority = connectivity.hasWatchAuthority
@@ -251,6 +254,16 @@ final class PhoneSleepManager: ObservableObject {
 
         let previousPhase = phase
         phase = snapshot.phase
+
+        if snapshot.phase.isActive {
+            let validatedSnapshotConfig = snapshot.config.validated()
+            if config != validatedSnapshotConfig {
+                isApplyingSnapshotConfig = true
+                config = validatedSnapshotConfig
+                isApplyingSnapshotConfig = false
+            }
+        }
+
         sensorMode = snapshot.sensorMode
         sleepProgress = snapshot.sleepProgress
         sleepOnsetDate = snapshot.sleepOnsetDate
@@ -395,24 +408,53 @@ final class PhoneSleepManager: ObservableObject {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [Self.fallbackNotificationId])
 
-        let content = UNMutableNotificationContent()
-        content.title = "SleepCycle • Bon réveil !"
-        content.body = config.mode == .nap
+        let title = "SleepCycle • Bon réveil !"
+        let body = config.mode == .nap
             ? "Votre sieste de \(config.napDurationMinutes) min est terminée."
             : "C'est l'heure optimale pour vous réveiller."
+        let interval = max(5, clampedDate.timeIntervalSinceNow)
+
+        Self.enqueueFallbackNotification(
+            identifier: Self.fallbackNotificationId,
+            title: title,
+            body: body,
+            interval: interval,
+            useTimeSensitive: true
+        )
+    }
+
+    private nonisolated static func enqueueFallbackNotification(
+        identifier: String,
+        title: String,
+        body: String,
+        interval: TimeInterval,
+        useTimeSensitive: Bool
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
         content.sound = .default
         if #available(iOS 15.0, *) {
-            content.interruptionLevel = .timeSensitive
+            content.interruptionLevel = useTimeSensitive ? .timeSensitive : .active
         }
 
-        let interval = max(5, clampedDate.timeIntervalSinceNow)
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
         let request = UNNotificationRequest(
-            identifier: Self.fallbackNotificationId,
+            identifier: identifier,
             content: content,
             trigger: trigger
         )
-        center.add(request, withCompletionHandler: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            if error != nil, useTimeSensitive {
+                enqueueFallbackNotification(
+                    identifier: identifier,
+                    title: title,
+                    body: body,
+                    interval: interval,
+                    useTimeSensitive: false
+                )
+            }
+        }
     }
 
     private func cancelFallbackNotification() {

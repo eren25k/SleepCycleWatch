@@ -123,22 +123,43 @@ final class AlarmManager: NSObject, ObservableObject, WKExtendedRuntimeSessionDe
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [alarmNotificationIdentifier])
 
+        let title = "SleepCycle — Réveil"
+        let body = "Votre phase de réveil optimal est atteinte."
         let content = UNMutableNotificationContent()
-        content.title = "SleepCycle — Réveil"
-        content.body = "Votre phase de réveil optimal est atteinte."
+        content.title = title
+        content.body = body
         content.sound = .default
+        var usedTimeSensitive = false
         if #available(watchOS 8.0, *) {
             content.interruptionLevel = .timeSensitive
+            usedTimeSensitive = true
         }
 
         let interval = max(2.0, fireDate.timeIntervalSinceNow)
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+        let identifier = alarmNotificationIdentifier
         let request = UNNotificationRequest(
-            identifier: alarmNotificationIdentifier,
+            identifier: identifier,
             content: content,
             trigger: trigger
         )
-        center.add(request) { _ in }
+        center.add(request) { error in
+            guard error != nil, usedTimeSensitive else { return }
+            if #available(watchOS 8.0, *) {
+                let fallbackContent = UNMutableNotificationContent()
+                fallbackContent.title = title
+                fallbackContent.body = body
+                fallbackContent.sound = .default
+                fallbackContent.interruptionLevel = .active
+                let fallbackTrigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+                let fallbackRequest = UNNotificationRequest(
+                    identifier: identifier,
+                    content: fallbackContent,
+                    trigger: fallbackTrigger
+                )
+                UNUserNotificationCenter.current().add(fallbackRequest) { _ in }
+            }
+        }
     }
 
     private func removeBackupNotifications() {

@@ -26,6 +26,9 @@ final class WatchConnectivityManager: NSObject, ObservableObject, WCSessionDeleg
         detector.onSnapshotChanged = { [weak self] snapshot, urgent in
             self?.sendSnapshot(snapshot, urgent: urgent)
         }
+        detector.onLocalSessionLifecycle = { [weak self] sessionId, issuedAt in
+            self?.deduplicator.markHandled(sessionId: sessionId, issuedAt: issuedAt)
+        }
         sendCurrentSnapshot(urgent: false)
     }
 
@@ -70,6 +73,9 @@ final class WatchConnectivityManager: NSObject, ObservableObject, WCSessionDeleg
         switch command {
         case .startSession(let sessionId, let issuedAt, let config):
             guard let detector, let alarmManager else { return }
+            if detector.state.isActive && detector.sessionId == sessionId {
+                return
+            }
             detector.startSession(
                 config: config,
                 alarmManager: alarmManager,

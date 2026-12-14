@@ -77,10 +77,14 @@ final class PhoneConnectivityManager: NSObject, ObservableObject {
     }
 
     private func refreshSessionState(from session: WCSession) {
+        let previousAuthority = hasWatchAuthority
         activationState = session.activationState
         isPaired = session.isPaired
         isWatchAppInstalled = session.isWatchAppInstalled
         isReachable = session.isReachable
+        if hasWatchAuthority != previousAuthority {
+            onWatchStateChanged?()
+        }
     }
 
     private func handleIncomingPayload(_ payload: [String: Any]) {
@@ -106,25 +110,20 @@ extension PhoneConnectivityManager: WCSessionDelegate {
             if !context.isEmpty {
                 self.handleIncomingPayload(context)
             }
-            self.onWatchStateChanged?()
             self.requestSyncIfPossible()
         }
     }
 
     nonisolated func sessionDidBecomeInactive(_ session: WCSession) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.refreshSessionState(from: session)
-            self.onWatchStateChanged?()
+            self?.refreshSessionState(from: session)
         }
     }
 
     nonisolated func sessionDidDeactivate(_ session: WCSession) {
         WCSession.default.activate()
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.refreshSessionState(from: WCSession.default)
-            self.onWatchStateChanged?()
+            self?.refreshSessionState(from: WCSession.default)
         }
     }
 
@@ -132,7 +131,6 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.refreshSessionState(from: session)
-            self.onWatchStateChanged?()
             self.requestSyncIfPossible()
         }
     }
@@ -141,7 +139,6 @@ extension PhoneConnectivityManager: WCSessionDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.refreshSessionState(from: session)
-            self.onWatchStateChanged?()
             if session.isReachable {
                 self.requestSyncIfPossible()
             }

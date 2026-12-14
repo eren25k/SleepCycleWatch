@@ -438,6 +438,51 @@ final class SleepOnsetEngineTests: XCTestCase {
         )
     }
 
+    func testForceAlarmWhileWaitingForSleepThenSnoozeStaysSleepingUntilReAlarm() {
+        let sessionStart = makeUTCDate(hour: 23, minute: 0, second: 0)
+        let config = SleepConfig(
+            mode: .nightCycle,
+            nightSchedulingMode: .byCycles,
+            cycleDurationMinutes: 90,
+            numberOfCycles: 5,
+            onsetStillnessSeconds: 150
+        )
+        let engine = SleepOnsetEngine(config: config, calendar: utcCalendar)
+        engine.start(at: sessionStart)
+        XCTAssertEqual(engine.state, .waitingForSleep)
+
+        let forcedAt = sessionStart.addingTimeInterval(30)
+        engine.forceAlarm(at: forcedAt)
+        XCTAssertEqual(engine.state, .alarming)
+        XCTAssertEqual(engine.sleepOnsetDate, sessionStart)
+        XCTAssertNotNil(engine.wakePlan)
+        XCTAssertEqual(engine.remainingSeconds, 0)
+
+        engine.snooze(minutes: 5, at: forcedAt)
+        XCTAssertEqual(engine.state, .sleeping)
+        XCTAssertEqual(engine.targetWakeDate, forcedAt.addingTimeInterval(300))
+        XCTAssertEqual(engine.remainingSeconds, 300)
+
+        // Samples prior to +300s must keep .sleeping (never revert to .waitingForSleep).
+        XCTAssertEqual(
+            engine.process(sample: SampleInput(timestamp: forcedAt.addingTimeInterval(60), movementLevel: 0.08)),
+            .sleeping
+        )
+        XCTAssertEqual(engine.remainingSeconds, 240)
+
+        XCTAssertEqual(
+            engine.process(sample: SampleInput(timestamp: forcedAt.addingTimeInterval(299), movementLevel: 0.01)),
+            .sleeping
+        )
+        XCTAssertEqual(engine.remainingSeconds, 1)
+
+        // At +300s, alarm re-triggers.
+        XCTAssertEqual(
+            engine.process(sample: SampleInput(timestamp: forcedAt.addingTimeInterval(300), movementLevel: 0.01)),
+            .alarming
+        )
+    }
+
     // MARK: - Synchronous Start/Stop/Start Cycle
 
     func testSynchronousStartStopStartClearsAllStaleState() {

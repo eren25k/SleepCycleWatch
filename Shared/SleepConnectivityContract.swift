@@ -189,6 +189,11 @@ public struct CommandDeduplicator: Sendable {
         return true
     }
 
+    public mutating func markHandled(sessionId: UUID, issuedAt: Date) {
+        recordStartId(sessionId)
+        updateLastCommandTimestamp(issuedAt)
+    }
+
     public mutating func reset() {
         processedStartOrder.removeAll()
         processedStartIds.removeAll()

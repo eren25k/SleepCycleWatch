@@ -190,6 +190,37 @@ public final class SleepOnsetEngine {
         statusDetail = "Rappel dans \(clampedMinutes) min"
     }
 
+    public func forceAlarm(at now: Date = Date()) {
+        guard state == .waitingForSleep || state == .sleeping || state == .wakeWindow else {
+            return
+        }
+
+        let onset = sleepOnsetDate ?? sessionStartDate ?? now
+        sleepOnsetDate = onset
+
+        if wakePlan == nil {
+            wakePlan = WakePlan(
+                sleepOnsetDate: onset,
+                plannedCycles: 0,
+                cycleDurationMinutes: config.cycleDurationMinutes,
+                optimalWakeDate: now,
+                wakeWindowStartDate: now,
+                cycleEndDates: []
+            )
+        }
+
+        state = .alarming
+        remainingSeconds = 0
+        sleepProgress = 1.0
+        consecutiveLightSleepHRSamples = 0
+        if let lastTimestamp = lastSampleTimestamp {
+            lastSampleTimestamp = max(lastTimestamp, now)
+        } else {
+            lastSampleTimestamp = now
+        }
+        statusDetail = "Réveil actif"
+    }
+
     // MARK: - Private
 
     private func updateBaselineHRIfNeeded(bpm: Double) {

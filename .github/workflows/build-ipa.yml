@@ -1,0 +1,47 @@
+name: Build SleepCycle IPA (iOS + watchOS)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive iOS + watchOS app (unsigned for WatchBridge)
+        run: |
+          xcodebuild archive \
+            -project SleepCycle.xcodeproj \
+            -scheme SleepCycle \
+            -configuration Release \
+            -archivePath "$PWD/build/SleepCycle.xcarchive" \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA with embedded Watch app
+        run: |
+          mkdir -p "$PWD/build/Payload"
+          cp -R "$PWD/build/SleepCycle.xcarchive/Products/Applications/SleepCycle.app" "$PWD/build/Payload/"
+          ls -la "$PWD/build/Payload/SleepCycle.app/Watch"
+          cd "$PWD/build"
+          zip -r "SleepCycle-unsigned.ipa" Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SleepCycle-unsigned-ipa
+          path: build/SleepCycle-unsigned.ipa
+          retention-days: 30
